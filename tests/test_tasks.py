@@ -445,3 +445,48 @@ class TestDeleteTask:
     async def test_delete_task_no_auth(self, client: AsyncClient) -> None:
         response = await client.delete("/api/v1/tasks/1")
         assert response.status_code == 401
+
+
+async def test_partial_updates_respect_nullable_fields(
+    client: AsyncClient, auth_headers: dict[str, str]
+) -> None:
+    created = await client.post(
+        "/api/v1/tasks",
+        json={"title": "Rehearse release", "priority": "high", "description": "Draft"},
+        headers=auth_headers,
+    )
+    assert created.status_code == 201
+    task = created.json()
+    assert (task["status"], task["priority"]) == ("todo", "high")
+    url = f"/api/v1/tasks/{task['id']}"
+    for field in ("title", "status", "priority"):
+        response = await client.patch(url, json={field: None}, headers=auth_headers)
+        assert response.status_code == 422
+    updated = await client.patch(
+        url, json={"description": None, "status": "in_progress"}, headers=auth_headers
+    )
+    assert updated.status_code == 200
+    assert updated.json()["description"] is None
+    assert updated.json()["title"] == task["title"]
+    assert updated.json()["status"] == "in_progress"
+
+
+async def test_equal_due_dates_have_stable_pages(
+    client: AsyncClient, auth_headers: dict[str, str]
+) -> None:
+    ids = []
+    for title in ("Registration", "Login", "Tasks"):
+        response = await client.post(
+            "/api/v1/tasks",
+            json={"title": title, "due_date": "2027-01-15T12:00:00Z"},
+            headers=auth_headers,
+        )
+        assert response.status_code == 201
+        ids.append(response.json()["id"])
+    for offset, expected in enumerate(ids):
+        page = await client.get(
+            "/api/v1/tasks",
+            params={"sort_by": "due_date", "limit": 1, "skip": offset},
+            headers=auth_headers,
+        )
+        assert [item["id"] for item in page.json()] == [expected]
