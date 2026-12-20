@@ -36,7 +36,7 @@ async def get_tasks_by_owner(
     else:
         query = query.order_by(sort_column.desc().nulls_last())
 
-    query = query.offset(skip).limit(limit)
+    query = query.order_by(Task.id.asc()).offset(skip).limit(limit)
     result = await db.execute(query)
     return list(result.scalars().all())
 
