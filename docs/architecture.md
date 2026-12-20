@@ -7,10 +7,9 @@ This project intentionally uses Docker Compose on a single EC2 instance instead 
 | Consideration | Docker Compose on EC2 | ECS/EKS |
 |--------------|----------------------|---------|
 | **Complexity** | Minimal - one YAML file | Significant - task definitions, services, ALB, etc. |
-| **Cost** | t4g.micro is Free Tier eligible | ECS/EKS add control plane costs |
+| **Cost** | Instance and attached resources may incur charges | ECS/EKS add control plane costs |
 | **Learning curve** | Familiar Docker patterns | AWS-specific concepts |
 | **This project's scale** | Perfect fit | Overkill |
-| **Resume demonstration** | Shows core CI/CD concepts | May obscure the pipeline focus |
 
 **When to upgrade to ECS/EKS:**
 - Multiple services that scale independently
@@ -85,7 +84,7 @@ docker compose up -d
 # <-- Health check period
 ```
 
-**Current downtime: ~10-30 seconds**
+Downtime depends on image pull time, migrations and application startup.
 
 **How to achieve true zero-downtime:**
 
@@ -106,7 +105,7 @@ docker compose up -d
 
 ### Why PostgreSQL in a Container?
 
-For this demo/portfolio project, containerized PostgreSQL is appropriate:
+The example runs PostgreSQL in a container for three reasons.
 - Simple setup with docker-compose
 - Data persists in a named volume
 - Easy to reset for testing
@@ -160,7 +159,7 @@ For real production workloads, use Amazon RDS:
 │  ┌─────────────────────────────────────────────────┐   │
 │  │            FastAPI Container :8000               │   │
 │  │  - Non-root user (UID 10001)                    │   │
-│  │  - No shell, minimal packages                    │   │
+│  │  - Python runtime and Bash                       │   │
 │  │  - JWT authentication                            │   │
 │  └─────────────────────┬───────────────────────────┘   │
 │                        │                                 │

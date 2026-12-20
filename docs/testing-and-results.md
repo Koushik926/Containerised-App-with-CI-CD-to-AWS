@@ -1,173 +1,28 @@
-# Testing & Results
+# How to verify a change
 
-## Test Case Table
+## Reproduce the checks
 
-| ID | Test | Steps | Expected Result | Actual Result |
-|----|------|-------|-----------------|---------------|
-| TC1 | Unit/Integration tests pass | Run `make test` | All tests pass, coverage ≥ 85% | |
-| TC2 | Local development works | Run `make dev`, open `/docs` | Swagger UI loads, can register/login/CRUD | |
-| TC3 | Task ownership enforced | User B tries to access User A's task | 404 Not Found | |
-| TC4 | Docker image is production-ready | Check `docker images`, run `docker run --rm <img> id` | Image < 200MB, runs as non-root | |
-| TC5 | Feature branch triggers CI only | Push to `feature/xyz` | lint/test/build run, deploy does NOT run | |
-| TC6 | PR builds but doesn't push | Open PR to main | Image built, NOT pushed to GHCR | |
-| TC7 | Main push without secrets | Push to main (no EC2 secrets) | Pipeline green, deploy skipped with message | |
-| TC8 | Main push with secrets | Push to main (secrets configured) | Deploy succeeds, `/version` shows commit SHA | |
-| TC9 | Automatic rollback | Deploy broken `/health/ready` | Rollback triggered, old version serves | |
-| TC10 | Manual rollback | Trigger Manual Rollback workflow | Previous version deployed, health check passes | |
-| TC11 | Trivy scan results | Check Security tab after build | Vulnerabilities listed (or clean) | |
-| TC12 | Data persists across deploys | Create task, deploy new version, check task | Task still exists | |
-| TC13 | Local EC2 rehearsal | Run `make sim-up && make sim-deploy` | Full deploy flow works on Multipass VM | |
-| TC14 | Terraform validates | Run `terraform validate` and `tflint` | No errors or warnings | |
+Use Python 3.12, Git, Make and Docker Compose v2 with support for `up --wait`. From a clean checkout, run `make install`, `make lint` and `make test`. The Makefile uses a temporary PostgreSQL 16 database on port 5433. It waits for readiness, applies Alembic migrations, runs pytest with branch coverage and stops the test database on exit.
 
-## Running the Test Suite
+The test fixture requires a database name ending in `_test`. It wraps each test in a transaction with savepoints so a service can commit without leaking records into the next test. Always use a disposable database. For CI, see [the workflow](../.github/workflows/ci-cd.yml).
 
-### Prerequisites
+## Local verification on 20 December 2026
 
-- Docker and Docker Compose installed
-- Python 3.12 with virtualenv
-- Make
+| Check | Result |
+| --- | --- |
+| Python 3.12.16, PostgreSQL 16.2, Alembic revision 001 | Migration applied on an empty database |
+| pytest with branch coverage | 70 passed, 87.87% total coverage against an 85% threshold |
+| Isolation after the test suite | Zero users and zero tasks in the fresh test database |
+| Local Uvicorn smoke test | Liveness, readiness and build revision matched |
+| HTTP task demo | Registration, login, create, filter, update, delete and confirmation passed |
 
-### Local Testing
+These results used a local PostgreSQL process and Python environment. Check [GitHub Actions](https://github.com/Koushik926/Containerised-App-with-CI-CD-to-AWS/actions) for hosted workflow results. Container publishing, Terraform, EC2 and rollback require separate verification.
 
-```bash
-# Install dependencies
-make install
+## Regression checks
 
-# Run tests with coverage
-make test
-```
+- **Migration compatibility.** On an empty migrated database, insert a high-priority task with the default status. The API should return `todo` and `high`. Rebuilding tables from the Python models can hide a mismatch with the database schema.
+- **Partial updates.** Omitting a field preserves the existing value. A null description clears the text. A null title, status or priority returns 422.
+- **Pagination.** When several tasks share a due date, the task ID breaks ties. Request one row per page and check that every ID appears once.
+- **Ownership.** Fetching or modifying a task from another account should return 404.
 
-The test suite:
-1. Starts a PostgreSQL container (`docker-compose.test.yml`)
-2. Runs Alembic migrations
-3. Executes pytest with coverage
-4. Tears down the test database
-
-### Coverage Report
-
-After running tests, view the coverage report:
-
-```bash
-# Terminal summary is shown automatically
-
-# For HTML report:
-coverage html
-open htmlcov/index.html
-```
-
-### Test Categories
-
-| Category | Description | Files |
-|----------|-------------|-------|
-| Auth | Registration, login, token validation | `tests/test_auth.py` |
-| Tasks | CRUD operations, filters, ownership | `tests/test_tasks.py` |
-| Health | Liveness, readiness probes | `tests/test_health.py` |
-
-### Database Isolation
-
-Tests use:
-- Separate PostgreSQL container on port 5433
-- Unique UUIDs in test data to avoid conflicts
-- Transaction rollback or fresh data per test
-
-## CI/CD Pipeline Testing
-
-### Test Locally Before Push
-
-```bash
-# Run the same checks as CI
-make lint      # ruff check, ruff format --check, mypy
-make test      # pytest with coverage gate
-
-# Build image locally
-make build
-
-# Test production stack
-make run-prod-local
-curl http://localhost:8081/health/ready
-make stop-prod-local
-```
-
-### Verifying Pipeline Behavior
-
-| Scenario | How to Test |
-|----------|-------------|
-| Lint failure | Introduce a ruff error, push, observe failure |
-| Test failure | Add a failing test, push, observe failure |
-| Coverage failure | Remove tests to drop below 85%, push |
-| Build failure | Break the Dockerfile, push |
-| Deploy skip | Remove EC2 secrets, push to main |
-| Deploy success | Configure secrets, push to main |
-| Rollback | Deploy code that fails health check |
-
-## Security Testing
-
-### Trivy Scan
-
-The CI pipeline runs Trivy on every build:
-
-```yaml
-- name: Run Trivy vulnerability scanner
-  uses: aquasecurity/trivy-action@0.28.0
-  with:
-    image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }}
-    severity: 'CRITICAL,HIGH'
-```
-
-Results appear in the GitHub Security tab.
-
-### pip-audit
-
-Dependency vulnerabilities are checked:
-
-```yaml
-- name: Run pip-audit
-  run: |
-    pip install pip-audit
-    pip-audit -r requirements.txt --desc || true
-```
-
-### Manual Security Checks
-
-```bash
-# Check container runs as non-root
-docker run --rm ghcr.io/koushik926/taskflow-api:latest id
-# Should output: uid=10001 gid=10001
-
-# Verify no DB port exposed in production
-docker compose -f docker-compose.prod.yml config | grep -A5 "ports:"
-# PostgreSQL should have no ports section
-
-# Check for secrets in image
-docker history ghcr.io/koushik926/taskflow-api:latest
-# No secrets should appear in layer commands
-```
-
-## Load Testing (Optional)
-
-For basic load testing:
-
-```bash
-# Install hey
-brew install hey
-
-# Test health endpoint
-hey -n 1000 -c 50 http://localhost:8000/health/ready
-
-# Test authenticated endpoint (requires token)
-hey -n 1000 -c 50 -H "Authorization: Bearer $TOKEN" http://localhost:8000/tasks
-```
-
-Expected results on t4g.micro:
-- Health endpoint: >500 req/sec
-- Task list: >100 req/sec (database-bound)
-
-## Troubleshooting Test Failures
-
-| Symptom | Cause | Solution |
-|---------|-------|----------|
-| `connection refused` | Test DB not running | Check `docker compose -f docker-compose.test.yml ps` |
-| `permission denied` | Socket permissions | Restart Docker daemon |
-| Coverage below 85% | Missing tests | Add tests for uncovered code paths |
-| `asyncpg` errors | Connection pool exhausted | Increase pool size or reduce test parallelism |
-| Flaky tests | Race conditions | Add proper async handling, use unique test data |
+The relevant tests are in [test_tasks.py](../tests/test_tasks.py), [test_auth.py](../tests/test_auth.py), [test_services.py](../tests/test_services.py) and [test_ops.py](../tests/test_ops.py).
