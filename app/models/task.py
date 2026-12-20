@@ -29,11 +29,16 @@ class Task(Base, TimestampMixin):
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Migration 001 stores the lowercase wire values, not Python member names.
     status: Mapped[TaskStatus] = mapped_column(
-        Enum(TaskStatus), default=TaskStatus.TODO, nullable=False
+        Enum(TaskStatus, values_callable=lambda cls: [member.value for member in cls]),
+        default=TaskStatus.TODO,
+        nullable=False,
     )
     priority: Mapped[TaskPriority] = mapped_column(
-        Enum(TaskPriority), default=TaskPriority.MEDIUM, nullable=False
+        Enum(TaskPriority, values_callable=lambda cls: [member.value for member in cls]),
+        default=TaskPriority.MEDIUM,
+        nullable=False,
     )
     due_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
