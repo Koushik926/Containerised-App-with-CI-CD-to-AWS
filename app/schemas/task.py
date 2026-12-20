@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.models.task import TaskPriority, TaskStatus
 
@@ -23,6 +23,13 @@ class TaskUpdate(BaseModel):
     status: TaskStatus | None = None
     priority: TaskPriority | None = None
     due_date: datetime | None = None
+
+    @field_validator("title", "status", "priority", mode="before")
+    @classmethod
+    def require_value_when_provided(cls, value: object) -> object:
+        if value is None:
+            raise ValueError("Omit the field to keep its current value")
+        return value
 
 
 class TaskResponse(TaskBase):
