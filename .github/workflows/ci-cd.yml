@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -33,13 +36,13 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install ruff mypy types-passlib
+          pip install -r requirements-dev.txt
 
       - name: Run ruff check
-        run: ruff check app tests
+        run: ruff check app tests scripts/*.py
 
       - name: Run ruff format check
-        run: ruff format --check app tests
+        run: ruff format --check app tests scripts/*.py
 
       - name: Run mypy
         run: mypy app
@@ -88,13 +91,25 @@ jobs:
           DATABASE_URL: postgresql+asyncpg://taskflow:taskflow@localhost:5432/taskflow_test
           SECRET_KEY: test-secret-key-for-ci
         run: |
-          pytest \
+          python -m pytest \
             --cov=app \
             --cov-report=term-missing \
             --cov-report=xml:coverage.xml \
             --cov-fail-under=85 \
             --junitxml=junit.xml \
             -v
+
+      - name: Verify local API and task lifecycle
+        env:
+          DATABASE_URL: postgresql+asyncpg://taskflow:taskflow@localhost:5432/taskflow_test
+          SECRET_KEY: test-secret-key-for-ci
+          GIT_SHA: ${{ github.sha }}
+        run: |
+          python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 &
+          api_pid=$!
+          trap 'kill "$api_pid" 2>/dev/null || true' EXIT
+          python scripts/check_local.py
+          python scripts/demo.py
 
       - name: Upload coverage report
         uses: actions/upload-artifact@v4
@@ -111,17 +126,11 @@ jobs:
 
       - name: Coverage summary
         run: |
-          echo "## Test Coverage Summary" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
-          python -c "
+          python - <<'PYTHON' >> "$GITHUB_STEP_SUMMARY"
           import xml.etree.ElementTree as ET
-          tree = ET.parse('coverage.xml')
-          root = tree.getroot()
-          coverage = float(root.attrib['line-rate']) * 100
-          print(f'Total Coverage: {coverage:.1f}%')
-          "
-          echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
+          root = ET.parse("coverage.xml").getroot()
+          print(f"Line coverage: {float(root.attrib['line-rate']):.1%}")
+          PYTHON
 
   build:
     name: Build & Push
@@ -145,7 +154,7 @@ jobs:
         uses: docker/setup-buildx-action@v3
 
       - name: Log in to GitHub Container Registry
-        if: github.event_name != 'pull_request'
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
         uses: docker/login-action@v3
         with:
           registry: ${{ env.REGISTRY }}
@@ -159,6 +168,7 @@ jobs:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
             type=sha,prefix=sha-
+            type=sha,prefix=sha-,format=long
             type=ref,event=branch
             type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
 
@@ -168,7 +178,7 @@ jobs:
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          push: ${{ github.event_name != 'pull_request' }}
+          push: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
@@ -179,21 +189,24 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: Image summary
+        env:
+          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
         run: |
-          echo "## Docker Image" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "**Tags:**" >> $GITHUB_STEP_SUMMARY
-          echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
-          echo "${{ steps.meta.outputs.tags }}" >> $GITHUB_STEP_SUMMARY
-          echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
+          echo "## Docker Image" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "**Tags:**" >> "$GITHUB_STEP_SUMMARY"
+          echo "\`\`\`" >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' "$IMAGE_TAGS" >> "$GITHUB_STEP_SUMMARY"
+          echo "\`\`\`" >> "$GITHUB_STEP_SUMMARY"
 
   scan:
     name: Security Scan
     runs-on: ubuntu-latest
     needs: build
-    if: github.event_name != 'pull_request'
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     permissions:
       contents: read
+      packages: read
       security-events: write
 
     steps:
@@ -208,18 +221,24 @@ jobs:
       - name: Run pip-audit
         run: |
           pip install pip-audit
-          pip-audit -r requirements.txt --desc || true
+          pip-audit -r requirements.txt --desc || echo "::warning::Dependency audit reported findings or an error. Inspect the audit log."
+
+      - name: Resolve registry image name
+        run: echo "SCAN_IMAGE=$REGISTRY/${IMAGE_NAME,,}:sha-$GITHUB_SHA" >> "$GITHUB_ENV"
 
       - name: Run Trivy vulnerability scanner
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
         with:
-          image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }}
+          image-ref: ${{ env.SCAN_IMAGE }}
           format: 'sarif'
           output: 'trivy-results.sarif'
           severity: 'CRITICAL,HIGH'
 
       - name: Upload Trivy scan results
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         if: always()
         with:
           sarif_file: 'trivy-results.sarif'
@@ -231,7 +250,6 @@ jobs:
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     environment:
       name: production
-      url: http://${{ secrets.EC2_HOST }}
     concurrency:
       group: deploy-production
       cancel-in-progress: false
@@ -239,20 +257,19 @@ jobs:
     steps:
       - name: Check deployment secrets
         id: check-secrets
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+          EC2_KNOWN_HOSTS: ${{ secrets.EC2_KNOWN_HOSTS }}
         run: |
-          if [ -z "${{ secrets.EC2_HOST }}" ] || [ -z "${{ secrets.EC2_USER }}" ] || [ -z "${{ secrets.EC2_SSH_KEY }}" ]; then
-            echo "skip=true" >> $GITHUB_OUTPUT
-            echo "## Deploy Skipped" >> $GITHUB_STEP_SUMMARY
-            echo "" >> $GITHUB_STEP_SUMMARY
-            echo "EC2 secrets not configured. To enable deployment:" >> $GITHUB_STEP_SUMMARY
-            echo "1. Create EC2 instance with Terraform" >> $GITHUB_STEP_SUMMARY
-            echo "2. Add these GitHub secrets:" >> $GITHUB_STEP_SUMMARY
-            echo "   - \`EC2_HOST\`: Public IP or hostname" >> $GITHUB_STEP_SUMMARY
-            echo "   - \`EC2_USER\`: SSH user (e.g., ubuntu)" >> $GITHUB_STEP_SUMMARY
-            echo "   - \`EC2_SSH_KEY\`: Private SSH key" >> $GITHUB_STEP_SUMMARY
-            echo "   - \`EC2_KNOWN_HOSTS\`: (optional) Known hosts entry" >> $GITHUB_STEP_SUMMARY
+          if [[ -z "$EC2_HOST" || -z "$EC2_USER" || -z "$EC2_SSH_KEY" || -z "$EC2_KNOWN_HOSTS" ]]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "## Deploy Skipped" >> "$GITHUB_STEP_SUMMARY"
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "Configure EC2_HOST, EC2_USER, EC2_SSH_KEY and a verified EC2_KNOWN_HOSTS entry." >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "skip=false" >> $GITHUB_OUTPUT
+            echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Checkout code
@@ -261,16 +278,14 @@ jobs:
 
       - name: Set up SSH
         if: steps.check-secrets.outputs.skip != 'true'
+        env:
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+          EC2_KNOWN_HOSTS: ${{ secrets.EC2_KNOWN_HOSTS }}
         run: |
+          umask 077
           mkdir -p ~/.ssh
-          echo "${{ secrets.EC2_SSH_KEY }}" > ~/.ssh/deploy_key
-          chmod 600 ~/.ssh/deploy_key
-
-          if [ -n "${{ secrets.EC2_KNOWN_HOSTS }}" ]; then
-            echo "${{ secrets.EC2_KNOWN_HOSTS }}" >> ~/.ssh/known_hosts
-          else
-            ssh-keyscan -H ${{ secrets.EC2_HOST }} >> ~/.ssh/known_hosts 2>/dev/null
-          fi
+          printf '%s\n' "$EC2_SSH_KEY" > ~/.ssh/deploy_key
+          printf '%s\n' "$EC2_KNOWN_HOSTS" > ~/.ssh/known_hosts
 
       - name: Deploy to EC2
         if: steps.check-secrets.outputs.skip != 'true'
@@ -280,20 +295,20 @@ jobs:
           IMAGE_TAG: sha-${{ github.sha }}
         run: |
           # Copy deployment files
-          scp -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no \
+          scp -o StrictHostKeyChecking=yes -i ~/.ssh/deploy_key \
             docker-compose.prod.yml \
             $EC2_USER@$EC2_HOST:/opt/taskflow/
 
-          scp -i ~/.ssh/deploy_key -r \
+          scp -o StrictHostKeyChecking=yes -i ~/.ssh/deploy_key -r \
             nginx/ \
             $EC2_USER@$EC2_HOST:/opt/taskflow/
 
-          scp -i ~/.ssh/deploy_key \
+          scp -o StrictHostKeyChecking=yes -i ~/.ssh/deploy_key \
             scripts/deploy.sh \
             $EC2_USER@$EC2_HOST:/opt/taskflow/
 
           # Run deployment script
-          ssh -i ~/.ssh/deploy_key $EC2_USER@$EC2_HOST \
+          ssh -o StrictHostKeyChecking=yes -i ~/.ssh/deploy_key $EC2_USER@$EC2_HOST \
             "cd /opt/taskflow && chmod +x deploy.sh && ./deploy.sh $IMAGE_TAG"
 
       - name: Smoke test
@@ -314,6 +329,8 @@ jobs:
             sleep 5
           done
 
+          curl --max-time 10 -fsS "http://$EC2_HOST/health/ready" >/dev/null
+
           # Verify the deployed version
           DEPLOYED_SHA=$(curl -sf "http://$EC2_HOST/version" | jq -r '.git_sha')
           EXPECTED_SHA="${{ github.sha }}"
@@ -328,8 +345,7 @@ jobs:
       - name: Deployment summary
         if: steps.check-secrets.outputs.skip != 'true'
         run: |
-          echo "## Deployment Successful" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "**URL:** http://${{ secrets.EC2_HOST }}" >> $GITHUB_STEP_SUMMARY
-          echo "**Commit:** \`${{ github.sha }}\`" >> $GITHUB_STEP_SUMMARY
-          echo "**Image:** \`${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }}\`" >> $GITHUB_STEP_SUMMARY
+          echo "## Deployment Successful" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "**Commit:** \`${{ github.sha }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "**Image:** \`${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }}\`" >> "$GITHUB_STEP_SUMMARY"
