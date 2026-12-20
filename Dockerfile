@@ -12,12 +12,8 @@ ENV PATH="/opt/venv/bin:$PATH"
 # Install Python dependencies (asyncpg ships pre-built wheels, no gcc needed)
 COPY requirements.txt .
 RUN pip install --no-cache-dir pip==24.3.1 && \
-    pip install --no-cache-dir -r requirements.txt && \
-    find /opt/venv -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true && \
-    find /opt/venv -type d -name "tests" -exec rm -rf {} + 2>/dev/null || true && \
-    find /opt/venv -type d -name "test" -exec rm -rf {} + 2>/dev/null || true && \
-    find /opt/venv -name "*.pyo" -delete 2>/dev/null || true && \
-    find /opt/venv -name "*.pyc" -delete 2>/dev/null || true
+    pip install --no-cache-dir --no-compile -r requirements.txt && \
+    pip check
 
 # =============================================================================
 # Stage 2: Runtime - Final slim image
@@ -71,7 +67,7 @@ LABEL org.opencontainers.image.source="https://github.com/Koushik926/Containeris
       org.opencontainers.image.created="${BUILD_TIME}" \
       org.opencontainers.image.version="${APP_VERSION}" \
       org.opencontainers.image.title="TaskFlow API" \
-      org.opencontainers.image.description="Production-ready task management REST API"
+      org.opencontainers.image.description="Task management API with FastAPI and PostgreSQL"
 
 ENTRYPOINT ["/entrypoint.sh"]
 CMD ["gunicorn", "app.main:app", "-w", "2", "-k", "uvicorn.workers.UvicornWorker", "-b", "0.0.0.0:8000"]

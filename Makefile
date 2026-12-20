@@ -1,4 +1,4 @@
-.PHONY: help venv install dev down logs test lint format migrate revision build run-prod-local scan \
+.PHONY: help venv install dev check-local down logs test lint format migrate revision build run-prod-local scan \
         sim-up sim-deploy sim-down tf-init tf-plan tf-apply tf-destroy clean
 
 # Default target
@@ -9,6 +9,7 @@ help:
 	@echo "  venv          Create Python 3.12 virtualenv"
 	@echo "  install       Install Python dependencies into venv"
 	@echo "  dev           Start local development environment"
+	@echo "  check-local     Verify liveness, database readiness and build revision"
 	@echo "  down          Stop development environment"
 	@echo "  logs          Tail application logs"
 	@echo ""
@@ -81,6 +82,9 @@ dev:
 	@sleep 2
 	docker compose ps
 
+check-local:
+	python3 scripts/check_local.py
+
 down:
 	@echo "Stopping development environment..."
 	docker compose down
@@ -93,27 +97,26 @@ logs:
 # =============================================================================
 
 test: venv
-	@echo "Starting test database..."
-	docker compose -f docker-compose.test.yml up -d
-	@sleep 3
-	@echo "Running tests..."
-	DATABASE_URL=postgresql+asyncpg://taskflow:taskflow@localhost:5433/taskflow_test \
-		$(PYTEST) --cov=app --cov-report=term-missing --cov-fail-under=85
-	@echo "Stopping test database..."
-	docker compose -f docker-compose.test.yml down -v
+	@set -eu; \
+	  export DATABASE_URL=postgresql+asyncpg://taskflow:taskflow@127.0.0.1:5433/taskflow_test; \
+	  export SECRET_KEY=local-tests-only; \
+	  trap 'docker compose -f docker-compose.test.yml down' EXIT; \
+	  docker compose -f docker-compose.test.yml up -d --wait --wait-timeout 90; \
+	  $(ALEMBIC) upgrade head; \
+	  $(PYTHON) -m pytest --cov=app --cov-report=term-missing --cov-fail-under=85
 
 lint: venv
 	@echo "Running ruff check..."
-	$(RUFF) check app tests
+	$(RUFF) check app tests scripts/*.py
 	@echo "Running ruff format check..."
-	$(RUFF) format --check app tests
+	$(RUFF) format --check app tests scripts/*.py
 	@echo "Running mypy..."
 	$(MYPY) app
 
 format: venv
 	@echo "Formatting code..."
-	$(RUFF) format app tests
-	$(RUFF) check --fix app tests
+	$(RUFF) format app tests scripts/*.py
+	$(RUFF) check --fix app tests scripts/*.py
 
 # =============================================================================
 # Database

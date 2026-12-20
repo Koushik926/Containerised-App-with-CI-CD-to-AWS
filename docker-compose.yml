@@ -9,7 +9,7 @@ services:
         APP_VERSION: ${APP_VERSION:-1.0.0}
     container_name: taskflow-app
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
       - DATABASE_URL=postgresql+asyncpg://taskflow:taskflow@db:5432/taskflow
       - SECRET_KEY=${SECRET_KEY:-dev-secret-key-change-in-production}

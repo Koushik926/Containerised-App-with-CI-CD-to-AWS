@@ -72,3 +72,8 @@ tmp/
 temp/
 .cache/
 .build-prompt.md
+
+# Local diagnostics
+.mypy_cache/
+.ruff_cache/
+junit.xml

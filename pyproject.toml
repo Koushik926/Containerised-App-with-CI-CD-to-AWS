@@ -1,7 +1,7 @@
 [project]
 name = "taskflow-api"
 version = "1.0.0"
-description = "A production-ready task management REST API with FastAPI and PostgreSQL"
+description = "A task management REST API with FastAPI and PostgreSQL"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.12"
