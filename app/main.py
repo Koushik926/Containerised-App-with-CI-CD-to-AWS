@@ -40,7 +40,7 @@ async def lifespan(app: FastAPI):  # type: ignore[no-untyped-def]
 app = FastAPI(
     title=settings.app_name,
     version=settings.app_version,
-    description="A production-ready task management REST API",
+    description="A task management REST API",
     docs_url="/docs",
     redoc_url="/redoc",
     openapi_url="/openapi.json",
